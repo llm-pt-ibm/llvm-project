@@ -558,7 +558,7 @@ public:
       : Thunk(ctx, dest, 0), gotPlt(gotPlt) {
     alignment = 16;
   }
-  uint32_t size() override { return 32; }
+  uint32_t size() override { return 36; }
   void writeTo(uint8_t *buf) override;
   void addSymbols(ThunkSection &isec) override;
   bool isCompatibleWith(const InputSection &isec,
@@ -578,7 +578,7 @@ private:
 // used.
 class PPC64LongBranchThunk : public Thunk {
 public:
-  uint32_t size() override { return 32; }
+  uint32_t size() override { return 36; }
   void writeTo(uint8_t *buf) override;
   void addSymbols(ThunkSection &isec) override;
   bool isCompatibleWith(const InputSection &isec,
@@ -1522,13 +1522,23 @@ void PPC64LongBranchThunk::writeTo(uint8_t *buf) {
   int64_t offset =
       ctx.in.ppc64LongBranchTarget->getEntryVA(&destination, addend) -
       getPPC64TocBase(ctx);
-  writePPC64LoadAndBranch(ctx, buf, offset);
+  // Save caller TOC pointer for multi-TOC correctness.
+  write32(ctx, buf + 0, 0xf8410018); // std r2, 24(r1)
+  writePPC64LoadAndBranch(ctx, buf + 4, offset);
 }
 
 void PPC64LongBranchThunk::addSymbols(ThunkSection &isec) {
-  addSymbol(ctx.saver.save("__long_branch_" + destination.getName()), STT_FUNC,
-            0, isec);
+  Defined *s = addSymbol(
+      ctx.saver.save("__long_branch_" + destination.getName()), STT_FUNC,
+      0, isec);
+  // Only request post-call r2 restore when the callee may have clobbered
+  // it: global entry (st_other top bits >= 2) or ABI v1.5 CLOBBERS_R2
+  // marker (st_other top bits == 1). Leaf-style callees with st_other == 0
+  // preserve r2 and need no restore.
+  if ((destination.stOther >> 5) != 0)
+    s->setNeedsTocRestore(true);
 }
+
 
 bool PPC64LongBranchThunk::isCompatibleWith(const InputSection &isec,
                                             const Relocation &rel) const {
